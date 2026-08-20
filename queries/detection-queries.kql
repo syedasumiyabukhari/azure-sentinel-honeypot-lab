@@ -1,0 +1,111 @@
+// ============================================================
+// Azure Sentinel Honeypot Lab — KQL Query Library
+// Author: Syeda Sumiya Bukhari
+//
+// Primary signal throughout: Windows Event ID 4625
+// ("An account failed to log on")
+// Companion signal: Event ID 4624 ("An account was successfully
+// logged on") — used to confirm absence of compromise.
+// ============================================================
+
+
+// ------------------------------------------------------------
+// 1. Ingestion check
+// Confirms the Azure Monitor Agent is shipping events to the
+// workspace. Run this first after creating the Data Collection
+// Rule; expect a 15-30 minute delay before the first rows land.
+// ------------------------------------------------------------
+SecurityEvent
+| take 10
+
+
+// ------------------------------------------------------------
+// 2. Failed logons by source IP and attempted username
+// The raw picture: who is attacking, and which accounts they
+// are guessing. Reveals the composition of the attacker's
+// wordlist.
+// ------------------------------------------------------------
+SecurityEvent
+| where EventID == 4625
+| summarize FailedAttempts = count() by IpAddress, Account
+| sort by FailedAttempts desc
+
+
+// ------------------------------------------------------------
+// 3. Attacker profile — wordlist breadth vs. total volume
+// Collapses the long tail of query 2 into one row per attacker.
+// The ratio of unique usernames to total attempts distinguishes
+// broad dictionary sweeps from targeted attempts and from
+// single-packet reconnaissance scanners.
+// ------------------------------------------------------------
+SecurityEvent
+| where EventID == 4625
+| summarize UniqueUsernames = dcount(Account), TotalAttempts = count() by IpAddress
+| sort by TotalAttempts desc
+
+
+// ------------------------------------------------------------
+// 4. Attack volume over time
+// Renders the discovery-to-exploitation delay: the interval
+// between the host being scanned and brute-force infrastructure
+// arriving.
+// ------------------------------------------------------------
+SecurityEvent
+| where EventID == 4625
+| summarize Attempts = count() by bin(TimeGenerated, 1h)
+| render timechart
+
+
+// ------------------------------------------------------------
+// 5. Geolocation enrichment
+// Native KQL GeoIP resolution — no external lookup required.
+// ------------------------------------------------------------
+SecurityEvent
+| where EventID == 4625
+| summarize Attempts = count() by IpAddress
+| extend GeoInfo = geo_info_from_ip_address(IpAddress)
+| extend Country = tostring(GeoInfo.country), City = tostring(GeoInfo.city)
+| project IpAddress, Country, City, Attempts
+| sort by Attempts desc
+
+
+// ------------------------------------------------------------
+// 6. Compromise check
+// Any successful logon from an attacking source would indicate
+// the brute-force succeeded. Empty result set = no compromise.
+// This is the query that justifies closing an incident without
+// escalation.
+// ------------------------------------------------------------
+SecurityEvent
+| where EventID == 4624
+| where AccountType == "User"
+| summarize SuccessfulLogons = count() by IpAddress, Account
+| sort by SuccessfulLogons desc
+
+
+// ------------------------------------------------------------
+// 7. Detection rule logic
+// Deployed as scheduled analytics rule "RDP Brute Force
+// Detection". Runs hourly with a 1-hour lookback.
+// Threshold of 20 sits above normal user-error noise.
+// The extend clause exposes fields for entity mapping
+// (IP -> Address, Host -> HostName).
+// MITRE ATT&CK: T1110 (Brute Force), Credential Access.
+// ------------------------------------------------------------
+SecurityEvent
+| where EventID == 4625
+| summarize FailedAttempts = count(), AttemptedAccounts = dcount(Account) by IpAddress, Computer
+| where FailedAttempts > 20
+| extend IPCustomEntity = IpAddress, HostCustomEntity = Computer
+
+
+// ------------------------------------------------------------
+// 8. Hardening measurement
+// Run immediately before and one hour after applying the NSG
+// source restriction to quantify containment effectiveness.
+// Measured result: 1,704/hr before, 55/hr after (96.8% drop).
+// ------------------------------------------------------------
+SecurityEvent
+| where EventID == 4625
+| where TimeGenerated > ago(1h)
+| summarize AttemptsLastHour = count()
