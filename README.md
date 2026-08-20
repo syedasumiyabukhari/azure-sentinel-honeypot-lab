@@ -17,6 +17,9 @@ Deployed an intentionally exposed Windows host on Azure, ingested its security t
 | Attempts/hour after NSG hardening | 55 |
 | Reduction from one config change | **96.8%** |
 
+![Attack timeline](screenshots/04-attack-timeline.png)
+*Failed authentication attempts per hour. Near-zero for the first three hours, then a near-vertical climb as the host propagates onto attacker target lists.*
+
 ---
 
 ## Architecture
@@ -87,6 +90,8 @@ SecurityEvent
 | 94.125.9.70 | 1 | 1 | Port scanner |
 | 163.223.18.58 | 1 | 1 | Port scanner |
 
+![Attacker profile](screenshots/02-attacker-profile.png)
+
 This single query separates three distinct roles in the attack ecosystem: reconnaissance scanners confirming the port is alive, a broad dictionary bot working a wordlist, and a source that had already enumerated the hostname and went directly for `vm-honeypot\administrator`.
 
 ### Geolocation
@@ -100,6 +105,8 @@ SecurityEvent
 | project IpAddress, Country, Attempts
 | sort by Attempts desc
 ```
+
+![Geolocation](screenshots/03-geolocation.png)
 
 Both high-volume brute-force sources resolved to **Romania**, with single-packet scanners from **Russia** and **Afghanistan**.
 
@@ -117,6 +124,8 @@ The chart shows near-zero traffic for the first three hours, then a near-vertica
 ---
 
 ## Finding: attacker wordlists target vendor defaults, not just common names
+
+![Failed logons by account](screenshots/01-failed-logons-by-account.png)
 
 The 54 usernames tried by `80.94.95.83` were not generic. Alongside `ADMIN`, `USER`, and `ADMINISTRATOR`, the list included:
 
@@ -156,11 +165,16 @@ SecurityEvent
 | Event grouping | Alert per event | Each attacking IP gets its own incident |
 | Alert grouping | Same entities, 5-hour window | Prevents alert-fatigue flooding |
 
+![Analytics rule](screenshots/05-analytics-rule.png)
+*The deployed rule, tagged to MITRE ATT&CK technique T1110.*
+
 **Entity mapping is the part most often skipped, and it is what makes the rule behave like a production detection.** Because IP and host were mapped, Sentinel automatically identified the second incident as related to the first via shared entities — correlation that would otherwise require manual analyst effort.
 
 ---
 
 ## Incident response
+
+![Incident queue](screenshots/06-incident-queue.png)
 
 The rule generated **two incidents** covering distinct source IPs. Both were triaged through a full L1 workflow:
 
@@ -169,6 +183,11 @@ The rule generated **two incidents** covering distinct source IPs. Both were tri
 3. **Investigated** — entity graph reviewed, source IP enriched with geolocation, corresponding Event ID 4624 (successful logon) queried to confirm no compromise
 4. **Documented** with analyst notes recording scope, technique, evidence, and recommended containment
 5. **Closed** with classification **True Positive — suspicious activity**
+
+![Investigation graph](screenshots/07-investigation-graph.png)
+*Sentinel investigation graph: the mapped host and IP entities linked to the alerts that comprise the incident.*
+
+![Triaged incident](screenshots/08-incident-triage.png)
 
 Sample analyst note from incident 1:
 
@@ -187,6 +206,12 @@ The recommended containment was then applied and measured.
 | Before hardening | **1,704** |
 | After hardening | **55** |
 | Reduction | **96.8%** |
+
+![Before hardening](screenshots/09-before-hardening.png)
+*Before: 1,704 failed authentication attempts in one hour.*
+
+![After hardening](screenshots/10-after-hardening.png)
+*After: 55, and falling to zero.*
 
 The residual 55 events are consistent with connections already established when the rule was applied — traffic in flight rather than new attempts. After the change, packets are dropped at the network layer and never reach Windows to generate an authentication event at all.
 
